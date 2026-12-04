@@ -31,6 +31,7 @@ import {
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { firstValueFrom } from 'rxjs';
 import { SignalKClient } from 'signalk-client-angular';
+import * as semver from 'semver';
 import * as uuid from 'uuid';
 
 import { AppFacade } from 'src/app/app.facade';
@@ -181,6 +182,10 @@ const EMBEDDING_HOST_ID = 'embedding-host';
 type VisibilityChoices = Record<string, Record<string, boolean>>;
 type DecorationChoices = Record<string, Record<string, DecorationOverride>>;
 const SK_PATH_PERIOD = 1000; // default delta period (ms) for relayed paths
+// The first Signal K server release that ends a single subscription by its
+// subscriptionId (SignalK/signalk-server#3288); older servers close the
+// connection on any unsubscribe but unsubscribe-all
+const UNSUBSCRIBE_BY_ID_SINCE = '2.39.0';
 
 type ExtensionStateStore = NonNullable<
   IAppConfig['plotterExtensions']['state']
@@ -1373,7 +1378,7 @@ export class PlotterExtensionService {
   // Paths subscribed on the current socket, each with the path as its
   // subscriptionId
   private socketPaths = new Set<string>();
-  /** The server's hello listed `subscriptionIds`: it can end one subscription */
+  /** The server's hello names a version that can end one subscription */
   private canUnsubscribeById = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -3672,10 +3677,7 @@ export class PlotterExtensionService {
     // unsubscribe but unsubscribe-all, so there the paths stay subscribed
     // and handleDelta drops their deltas.
     if (gone.length && this.wsReady && this.canUnsubscribeById) {
-      this.wsSend({
-        context: '*',
-        unsubscribe: gone.map((path) => ({ subscriptionId: path }))
-      });
+      this.wsSend({ unsubscribe: gone });
       gone.forEach((path) => this.socketPaths.delete(path));
     }
     if (this.pathRefs.size === 0) {
@@ -3762,7 +3764,7 @@ export class PlotterExtensionService {
 
   private handleDelta(raw: unknown) {
     let delta: {
-      capabilities?: unknown;
+      version?: unknown;
       updates?: Array<{
         timestamp?: string;
         $source?: string;
@@ -3775,8 +3777,10 @@ export class PlotterExtensionService {
     } catch {
       return;
     }
-    if (Array.isArray(delta.capabilities)) {
-      this.canUnsubscribeById = delta.capabilities.includes('subscriptionIds');
+    if (typeof delta.version === 'string') {
+      const version = semver.valid(delta.version);
+      this.canUnsubscribeById =
+        version !== null && semver.gte(version, UNSUBSCRIBE_BY_ID_SINCE);
     }
     if (!Array.isArray(delta.updates)) return;
     for (const update of delta.updates) {

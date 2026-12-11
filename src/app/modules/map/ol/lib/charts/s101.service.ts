@@ -5,6 +5,13 @@ import { PortrayalClient } from '@dirkwa/s-100/portray-client';
 import type { Catalogue } from '@dirkwa/s-100/render';
 import type { ContextParameter } from '@dirkwa/s-100/portray';
 import type { S101Dataset } from '@dirkwa/s-100/s101';
+import {
+  packInstructions,
+  portrayalKey,
+  unpackInstructions
+} from '@dirkwa/s-100/portrayal-cache';
+
+import { S101PortrayalStore } from './s101-portrayal-store';
 
 import type { Options as S57Options, S101PaletteSetting } from './s57.service';
 
@@ -352,6 +359,33 @@ export function hiddenCellsToDrop(
     .map((c) => c.name);
 }
 
+/**
+ * A cell's portrayal kept in `store`, with the cell parsed again, or
+ * else the cell portrayed and its portrayal kept. `client` takes the
+ * files it is sent.
+ */
+export async function portrayOrReuse(
+  client: Pick<PortrayalClient, 'parse' | 'load'>,
+  store: Pick<S101PortrayalStore, 'get' | 'put'>,
+  cat: Catalogue,
+  files: Uint8Array[],
+  params: ContextParameter[]
+): Promise<PortrayedCell & { reused: boolean }> {
+  const [base, ...updates] = files;
+  const key = await portrayalKey(files, cat, params);
+  const kept = await store.get(key);
+  if (kept !== undefined) {
+    const { ds } = await client.parse(base, updates);
+    return { ds, instructions: unpackInstructions(kept), reused: true };
+  }
+  const r = await client.load(base, cat.fcLua, params, updates);
+  if (r.errors.length) {
+    console.warn('S-101 portrayal errors', r.errors);
+  }
+  void store.put(key, packInstructions(r.instructions));
+  return { ds: r.ds, instructions: r.instructions, reused: false };
+}
+
 export function contextKey(params: ContextParameter[]): string {
   return JSON.stringify(params);
 }
@@ -364,6 +398,8 @@ export function contextKey(params: ContextParameter[]): string {
 export class S101Service {
   private catalogues = new Map<string, Promise<Catalogue>>();
   private client?: Promise<PortrayalClient>;
+  private readonly kept = new S101PortrayalStore();
+  private portraying = 0;
 
   /** The catalogue at `url`, waiting while the server downloads it. */
   catalogue(url: string): Promise<Catalogue> {
@@ -376,19 +412,26 @@ export class S101Service {
     return cat;
   }
 
-  /** Parses a cell with its updates and portrays it. */
+  /**
+   * Parses a cell with its updates and portrays it, or takes the portrayal
+   * kept from an earlier visit. The worker takes the files it is sent.
+   */
   async portray(
     cat: Catalogue,
     files: Uint8Array[],
     params: ContextParameter[]
   ): Promise<PortrayedCell> {
     const client = await this.portrayer(cat);
-    const [base, ...updates] = files;
-    const r = await client.load(base, cat.fcLua, params, updates);
-    if (r.errors.length) {
-      console.warn('S-101 portrayal errors', r.errors);
+    this.portraying++;
+    try {
+      return await portrayOrReuse(client, this.kept, cat, files, params);
+    } finally {
+      // The engine keeps its largest cell's memory; once nothing waits on
+      // it, it gives that back and the next portrayal starts a new one.
+      if (--this.portraying === 0) {
+        void client.release().catch(() => undefined);
+      }
     }
-    return { ds: r.ds, instructions: r.instructions };
   }
 
   private portrayer(cat: Catalogue): Promise<PortrayalClient> {

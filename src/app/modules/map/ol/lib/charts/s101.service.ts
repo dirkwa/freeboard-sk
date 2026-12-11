@@ -178,7 +178,7 @@ function viewCells(
     (c) => c.minimumDisplayScale === undefined || scale <= c.minimumDisplayScale
   );
   if (fitting.length > 0 || inView.length === 0) {
-    return { drawn: fitting, outlined: [] };
+    return { drawn: withoutOverscaled(fitting, view, scale), outlined: [] };
   }
   const smallest = Math.max(...inView.map((c) => c.minimumDisplayScale ?? 0));
   const fallback = inView.filter(
@@ -187,6 +187,71 @@ function viewCells(
   return scale > smallest * FALLBACK_SCALE_FACTOR
     ? { drawn: [], outlined: fallback }
     : { drawn: fallback, outlined: [] };
+}
+
+// Points per side of the grid that tests whether larger scale cells cover
+// a cell's part of the view; cells are tiles, so a coarse grid finds a gap.
+const COVER_SAMPLES = 8;
+
+/**
+ * Leaves out a cell zoomed in past its largest display scale where cells of
+ * a larger scale cover its part of the view, so an overview gives way to
+ * the detail cells beneath it and still fills where they leave gaps.
+ */
+function withoutOverscaled(
+  fitting: S101CellEntry[],
+  view: Extent,
+  scale: number
+): S101CellEntry[] {
+  return fitting.filter((c) => {
+    if (c.maximumDisplayScale === undefined || scale >= c.maximumDisplayScale) {
+      return true;
+    }
+    const finer = fitting.filter(
+      (f) =>
+        f !== c &&
+        (f.minimumDisplayScale ?? Infinity) <
+          (c.minimumDisplayScale ?? Infinity)
+    );
+    return !covered(c.bounds, view, finer);
+  });
+}
+
+function covered(
+  bounds: Extent,
+  view: Extent,
+  covers: S101CellEntry[]
+): boolean {
+  if (covers.length === 0) {
+    return false;
+  }
+  return [0, 360, -360].every((shift) => {
+    const w = Math.max(bounds[0] + shift, view[0]);
+    const e = Math.min(bounds[2] + shift, view[2]);
+    const s = Math.max(bounds[1], view[1]);
+    const n = Math.min(bounds[3], view[3]);
+    if (w >= e || s >= n) {
+      return true;
+    }
+    for (let i = 0; i < COVER_SAMPLES; i++) {
+      for (let j = 0; j < COVER_SAMPLES; j++) {
+        const x = w + ((i + 0.5) * (e - w)) / COVER_SAMPLES - shift;
+        const y = s + ((j + 0.5) * (n - s)) / COVER_SAMPLES;
+        if (
+          !covers.some(
+            (f) =>
+              x >= f.bounds[0] &&
+              x <= f.bounds[2] &&
+              y >= f.bounds[1] &&
+              y <= f.bounds[3]
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
 }
 
 /** A map pane's view: its extent in lon/lat and the scale it shows. */

@@ -87,6 +87,48 @@ describe('cellsInView', () => {
     ]);
   });
 
+  describe('with an overview and detail cells beneath it', () => {
+    const overview: S101CellEntry = {
+      name: 'overview',
+      bounds: [166, -23, 167, -22],
+      minimumDisplayScale: 1_500_000,
+      maximumDisplayScale: 90000,
+      files: []
+    };
+    const detail = (name: string, w: number, s: number): S101CellEntry => ({
+      name,
+      bounds: [w, s, w + 0.1, s + 0.1],
+      minimumDisplayScale: 90000,
+      maximumDisplayScale: 4000,
+      files: []
+    });
+    const west = detail('west', 166.4, -22.3);
+    const east = detail('east', 166.5, -22.3);
+    const all = [overview, west, east];
+    const names = (view: [number, number, number, number], scale: number) =>
+      cellsInView(all, view, scale).map((c) => c.name);
+
+    it('draws the overview alone at its scales', () => {
+      expect(names([166.42, -22.28, 166.58, -22.22], 200000)).toEqual([
+        'overview'
+      ]);
+    });
+
+    it('lets the overview give way where detail cells cover the view', () => {
+      expect(names([166.42, -22.28, 166.58, -22.22], 20000)).toEqual([
+        'west',
+        'east'
+      ]);
+    });
+
+    it('keeps the overview where the detail cells leave a gap', () => {
+      expect(names([166.55, -22.28, 166.65, -22.22], 20000)).toEqual([
+        'overview',
+        'east'
+      ]);
+    });
+  });
+
   it('draws nothing where no cell reaches', () => {
     expect(cellsInView(cells, [100, 0, 101, 1], 20000)).toEqual([]);
   });

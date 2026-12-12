@@ -167,6 +167,7 @@ describe('s101Context', () => {
     { name: 'FourShades', type: 'Boolean', value: 'true' },
     { name: 'PlainBoundaries', type: 'Boolean', value: 'false' },
     { name: 'SimplifiedSymbols', type: 'Boolean', value: 'false' },
+    { name: 'ShallowWaterDangers', type: 'Boolean', value: 'true' },
     { name: 'NationalLanguage', type: 'String', value: 'eng' }
   ];
 
@@ -177,7 +178,8 @@ describe('s101Context', () => {
       deepDepth: 6,
       colors: 2,
       boundaries: 'Plain',
-      graphicsStyle: 'Simplified'
+      graphicsStyle: 'Simplified',
+      shallowWaterDangers: false
     });
     expect(Object.fromEntries(params.map((p) => [p.name, p.value]))).toEqual({
       SafetyContour: '3',
@@ -187,6 +189,7 @@ describe('s101Context', () => {
       FourShades: 'false',
       PlainBoundaries: 'true',
       SimplifiedSymbols: 'true',
+      ShallowWaterDangers: 'false',
       NationalLanguage: 'eng'
     });
     expect(defaults[0].value).toBe('30.0');

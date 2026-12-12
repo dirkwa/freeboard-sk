@@ -24,12 +24,16 @@ export interface S101CellList {
   cells: S101CellEntry[];
 }
 
-export interface S101CellEntry {
-  name: string;
+/** A cell or dataset with the scales it is drawn at (S-100 Part 17). */
+export interface ScaledEntry {
   bounds: [number, number, number, number];
   minimumDisplayScale?: number;
   maximumDisplayScale?: number;
   optimumDisplayScale?: number;
+}
+
+export interface S101CellEntry extends ScaledEntry {
+  name: string;
   /** The base cell, then its updates in order; relative to the list's URL. */
   files: string[];
 }
@@ -189,20 +193,37 @@ function viewCells(
   view: Extent,
   scale: number
 ): { drawn: S101CellEntry[]; outlined: S101CellEntry[] } {
-  const inView = cells.filter((c) => reaches(c.bounds, view));
+  const { fitting, fallback } = scaledInView(cells, view, scale);
+  if (fallback.length === 0) {
+    return { drawn: withoutOverscaled(fitting, view, scale), outlined: [] };
+  }
+  const smallest = fallback[0].minimumDisplayScale ?? 0;
+  return scale > smallest * FALLBACK_SCALE_FACTOR
+    ? { drawn: [], outlined: fallback }
+    : { drawn: fallback, outlined: [] };
+}
+
+/**
+ * The entries reaching into `view` that are not too small in scale for it
+ * (`fitting`); where none is, those of the smallest scale (`fallback`).
+ */
+export function scaledInView<T extends ScaledEntry>(
+  entries: T[],
+  view: Extent,
+  scale: number
+): { fitting: T[]; fallback: T[] } {
+  const inView = entries.filter((c) => reaches(c.bounds, view));
   const fitting = inView.filter(
     (c) => c.minimumDisplayScale === undefined || scale <= c.minimumDisplayScale
   );
   if (fitting.length > 0 || inView.length === 0) {
-    return { drawn: withoutOverscaled(fitting, view, scale), outlined: [] };
+    return { fitting, fallback: [] };
   }
   const smallest = Math.max(...inView.map((c) => c.minimumDisplayScale ?? 0));
-  const fallback = inView.filter(
-    (c) => (c.minimumDisplayScale ?? 0) === smallest
-  );
-  return scale > smallest * FALLBACK_SCALE_FACTOR
-    ? { drawn: [], outlined: fallback }
-    : { drawn: fallback, outlined: [] };
+  return {
+    fitting: [],
+    fallback: inView.filter((c) => (c.minimumDisplayScale ?? 0) === smallest)
+  };
 }
 
 // Points per side of the grid that tests whether larger scale cells cover

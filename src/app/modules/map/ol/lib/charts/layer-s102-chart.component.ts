@@ -21,14 +21,15 @@ import BaseVectorLayer from 'ol/layer/BaseVector';
 import ImageStatic from 'ol/source/ImageStatic';
 import VectorSource from 'ol/source/Vector';
 import { Stroke, Style } from 'ol/style';
+import type { FeatureLike } from 'ol/Feature';
 import { unByKey } from 'ol/Observable';
-import { fromLonLat, transformExtent } from 'ol/proj';
+import { fromLonLat, toLonLat, transformExtent } from 'ol/proj';
 import type Map from 'ol/Map';
 
 import { coverageImage } from '@dirkwa/s-100/coverage-fill';
 import { depthContour, gridExtent } from '@dirkwa/s-100/depth';
 import type { CoverageLookup } from '@dirkwa/s-100/instructions';
-import type { Catalogue } from '@dirkwa/s-100/render';
+import { scaleAt, type Catalogue } from '@dirkwa/s-100/render';
 import type { S102Grid } from '@dirkwa/s-100/s102';
 
 import { FBChart } from 'src/app/types';
@@ -41,11 +42,14 @@ import {
   contextKey,
   S101Service,
   s101Context,
-  s101Palette
+  s101Palette,
+  type PaneView
 } from './s101.service';
 import {
-  datasetsInViews,
+  contourPieces,
+  datasetsInPanes,
   depthSettingsKey,
+  drawnUpToScale,
   S102Service,
   type S102DatasetEntry,
   type S102DatasetList
@@ -54,7 +58,13 @@ import { adjustedDepths, WaterLevelService } from './water-level.service';
 
 const SAFETY_CONTOUR_WIDTH = 2;
 
+// Contour features: the smallest scale their dataset is drawn at, and the
+// datasets of larger scale lying over them.
+const UP_TO_SCALE = 'upToScale';
+const UNDER = 'under';
+
 interface LoadedDataset {
+  dataset: S102DatasetEntry;
   grids: S102Grid[];
   verticalDatum: number;
   images: ImageLayer<ImageStatic>[];
@@ -144,7 +154,7 @@ export class S102ChartLayerComponent implements OnDestroy {
   private createLayers(map: Map, chart: FBChart) {
     this.contourLayer = new VectorLayer({
       source: this.contourSource,
-      style: () => this.contourStyle,
+      style: (f, res) => this.contourStyleFor(f, res),
       properties: { [ON_TWIN]: ((twin) => this.addTwin(twin)) as OnTwin }
     });
     this.group = new LayerGroup({ layers: [this.contourLayer] });
@@ -165,7 +175,9 @@ export class S102ChartLayerComponent implements OnDestroy {
   /** A copy of the contour in another pane: the datasets that pane shows are loaded too. */
   private addTwin(twin: Layer): () => void {
     if (twin instanceof BaseVectorLayer) {
-      twin.setStyle(() => this.contourStyle);
+      twin.setStyle((f: FeatureLike, res: number) =>
+        this.contourStyleFor(f, res)
+      );
     }
     this.twins.add(twin);
     let moveKey: EventsKey | undefined;
@@ -266,33 +278,38 @@ export class S102ChartLayerComponent implements OnDestroy {
     return undefined;
   }
 
-  /** What each pane showing the chart sees, in lon/lat. */
-  private paneExtents() {
+  /** What each pane showing the chart sees, in lon/lat, and at what scale. */
+  private paneViews(): PaneView[] {
     const maps = [
       this.mapComponent.getMap(),
       ...[...this.twins].map((t) => t.getMapInternal())
     ];
     return maps.flatMap((map) => {
       const size = map?.getSize();
-      if (!map || !size) {
+      const view = map?.getView();
+      const resolution = view?.getResolution();
+      if (!map || !size || !view || !resolution) {
         return [];
       }
       return [
-        transformExtent(
-          map.getView().calculateExtent(size),
-          'EPSG:3857',
-          'EPSG:4326'
-        )
+        {
+          extent: transformExtent(
+            view.calculateExtent(size),
+            'EPSG:3857',
+            'EPSG:4326'
+          ),
+          scale: scaleAt(resolution, toLonLat(view.getCenter() ?? [0, 0])[1])
+        }
       ];
     });
   }
 
-  /** Loads the datasets any pane shows that are not loaded yet. */
+  /** Loads the datasets any pane draws that are not loaded yet. */
   private update() {
     if (this.destroyed) {
       return;
     }
-    for (const d of datasetsInViews(this.datasets, this.paneExtents())) {
+    for (const d of datasetsInPanes(this.datasets, this.paneViews())) {
       if (!this.loaded.has(d.name)) {
         this.loaded.set(d.name, this.loadDataset(d));
       }
@@ -313,6 +330,7 @@ export class S102ChartLayerComponent implements OnDestroy {
         return;
       }
       const entry: LoadedDataset = {
+        dataset,
         grids,
         verticalDatum,
         images: [],
@@ -381,26 +399,93 @@ export class S102ChartLayerComponent implements OnDestroy {
       const depth = depths[i];
       return depth ? { ...grid, depth } : grid;
     });
+    const upToScale = drawnUpToScale(entry.dataset, this.datasets);
     entry.images = grids.map((grid) => {
+      const extent = gridExtent(grid);
       const layer = new ImageLayer({
         source: new ImageStatic({
           url: imageUrl(grid, lookups, palette),
-          imageExtent: gridExtent(grid),
+          imageExtent: extent,
           projection: 'EPSG:4326',
           // Each pixel is a grid node: blending neighbours would blur the shades' edges.
           interpolate: false
-        })
+        }),
+        maxResolution:
+          upToScale === undefined
+            ? undefined
+            : upToScale / scaleAt(1, (extent[1] + extent[3]) / 2)
       });
-      this.group?.getLayers().insertAt(0, layer);
+      layer.set(UP_TO_SCALE, entry.dataset.minimumDisplayScale ?? Infinity);
+      this.insertImage(layer);
       return layer;
     });
+    const finer = this.datasets.filter(
+      (d) =>
+        (d.minimumDisplayScale ?? Infinity) <
+        (entry.dataset.minimumDisplayScale ?? Infinity)
+    );
     entry.contour = grids.flatMap((grid) =>
-      depthContour(grid, settings.safetyDepth).map(
-        (line) => new Feature(new LineString(line.map((p) => fromLonLat(p))))
+      depthContour(grid, settings.safetyDepth).flatMap((line) =>
+        contourPieces(line as [number, number][], finer).map((piece) => {
+          const f = new Feature(
+            new LineString(piece.line.map((p) => fromLonLat(p)))
+          );
+          f.setProperties({ [UP_TO_SCALE]: upToScale, [UNDER]: piece.under });
+          return f;
+        })
       )
     );
     this.contourSource.addFeatures(entry.contour);
     entry.drawn = key;
+  }
+
+  /**
+   * Puts a dataset's image over those of smaller scale and under those of
+   * larger, so a detail surface lies over the overview, which shows where
+   * the detail has no depths. The contour layer stays on top.
+   */
+  private insertImage(layer: ImageLayer<ImageStatic>) {
+    const layers = this.group?.getLayers();
+    if (!layers) {
+      return;
+    }
+    const scale = layer.get(UP_TO_SCALE) as number;
+    const above = layers
+      .getArray()
+      .findIndex(
+        (l) => l === this.contourLayer || (l.get(UP_TO_SCALE) as number) < scale
+      );
+    layers.insertAt(above < 0 ? layers.getLength() : above, layer);
+  }
+
+  /**
+   * A piece of contour shows at the scales its dataset is drawn at, unless
+   * a loaded dataset of larger scale lies over it there: that one's own,
+   * finer contour shows instead.
+   */
+  private contourStyleFor(f: FeatureLike, resolution: number) {
+    const geometry = f.getGeometry();
+    if (!geometry) {
+      return undefined;
+    }
+    const extent = geometry.getExtent();
+    const lat = toLonLat([extent[0], (extent[1] + extent[3]) / 2])[1];
+    const scale = scaleAt(resolution, lat);
+    const upTo = f.get(UP_TO_SCALE) as number | undefined;
+    if (upTo !== undefined && scale > upTo) {
+      return undefined;
+    }
+    const under = (f.get(UNDER) as S102DatasetEntry[] | undefined) ?? [];
+    const covered = under.some((d) => {
+      const loaded = this.loaded.get(d.name);
+      return (
+        loaded !== undefined &&
+        !(loaded instanceof Promise) &&
+        loaded.images.length > 0 &&
+        scale <= (d.minimumDisplayScale ?? Infinity)
+      );
+    });
+    return covered ? undefined : this.contourStyle;
   }
 
   private remove(entry: LoadedDataset) {

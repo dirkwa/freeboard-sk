@@ -5,7 +5,13 @@ import type { ContextParameter } from '@dirkwa/s-100/portray';
 import type { Catalogue } from '@dirkwa/s-100/render';
 import type { S102Dataset } from '@dirkwa/s-100/s102';
 
-import { contextKey, reaches } from './s101.service';
+import {
+  contextKey,
+  reaches,
+  scaledInView,
+  type PaneView,
+  type ScaledEntry
+} from './s101.service';
 import type { Options as S57Options } from './s57.service';
 import type { S102Request, S102Rules } from './s102.worker';
 
@@ -17,9 +23,8 @@ export interface S102DatasetList {
   datasets: S102DatasetEntry[];
 }
 
-export interface S102DatasetEntry {
+export interface S102DatasetEntry extends ScaledEntry {
   name: string;
-  bounds: [number, number, number, number];
   /** The HDF5 file, relative to the list's URL. */
   file: string;
   edition?: number;
@@ -44,6 +49,77 @@ export function datasetsInViews(
   views: Extent[]
 ): S102DatasetEntry[] {
   return datasets.filter((d) => views.some((v) => reaches(d.bounds, v)));
+}
+
+/**
+ * The datasets any pane draws: those of a scale that suits it, or the
+ * smallest scale ones where none does. A dataset of a larger scale lies over
+ * one of a smaller, which shows where the larger has no depths.
+ */
+export function datasetsInPanes(
+  datasets: S102DatasetEntry[],
+  panes: PaneView[]
+): S102DatasetEntry[] {
+  const wanted = new Set(
+    panes.flatMap((p) => {
+      const { fitting, fallback } = scaledInView(datasets, p.extent, p.scale);
+      return [...fitting, ...fallback];
+    })
+  );
+  return datasets.filter((d) => wanted.has(d));
+}
+
+/**
+ * The smallest scale a dataset is drawn at, or undefined where it is drawn
+ * however far the view is out: the datasets of the list's smallest scale
+ * stand in for the others there.
+ */
+export function drawnUpToScale(
+  dataset: S102DatasetEntry,
+  datasets: S102DatasetEntry[]
+): number | undefined {
+  const smallest = Math.max(
+    ...datasets.map((d) => d.minimumDisplayScale ?? Infinity)
+  );
+  const own = dataset.minimumDisplayScale;
+  return own === undefined || own >= smallest ? undefined : own;
+}
+
+/** A piece of a contour, and the datasets of larger scale lying over it. */
+export interface ContourPiece {
+  line: [number, number][];
+  under: S102DatasetEntry[];
+}
+
+/**
+ * Cuts a contour where it passes into or out of the bounds of the datasets
+ * of larger scale, so the pieces those datasets draw over can give way to
+ * their own, finer contour. Neighbouring pieces share their end point.
+ */
+export function contourPieces(
+  line: [number, number][],
+  finer: S102DatasetEntry[]
+): ContourPiece[] {
+  const pieces: ContourPiece[] = [];
+  let current: ContourPiece | undefined;
+  for (const point of line) {
+    const under = finer.filter((d) => within(point, d.bounds));
+    if (!current || !sameEntries(current.under, under)) {
+      const last = current?.line[current.line.length - 1];
+      current = { line: last ? [last] : [], under };
+      pieces.push(current);
+    }
+    current.line.push(point);
+  }
+  return pieces.filter((p) => p.line.length > 1);
+}
+
+function within([lon, lat]: [number, number], b: Extent): boolean {
+  return lon >= b[0] && lon <= b[2] && lat >= b[1] && lat <= b[3];
+}
+
+function sameEntries<T>(a: T[], b: T[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x));
 }
 
 /** What a drawing of the depths depends on; equal keys draw the same. */

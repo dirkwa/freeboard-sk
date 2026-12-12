@@ -17,6 +17,7 @@ import { WaterLevelService } from './water-level.service';
 interface Entry {
   grids: unknown[];
   verticalDatum: number;
+  dataset: { name: string; bounds: number[]; file: string };
   images: unknown[];
   contour: unknown[];
   drawn: string;
@@ -81,6 +82,7 @@ describe('S-102 chart palette', () => {
     // The depth shades for the default settings, as the catalogue's rules gave them.
     layer.lookups = { key: '[]', lookups: [] };
     entry = {
+      dataset: { name: 'quebec', bounds: [-72, 46, -71, 47], file: 'q.h5' },
       grids: [],
       verticalDatum: 12,
       images: [],

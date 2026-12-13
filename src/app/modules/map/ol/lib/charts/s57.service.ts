@@ -60,6 +60,11 @@ export interface Options {
    * contour, where the area around them is already shallow.
    */
   shallowWaterDangers: boolean;
+  /**
+   * S-122 protected areas whose only restrictions are on fishing and
+   * trawling. The catalogue puts every protected area in one viewing group.
+   */
+  fishingProtectedAreas: boolean;
 }
 
 export const DefaultOptions: Options = {
@@ -85,7 +90,8 @@ export const DefaultOptions: Options = {
   ],
   depthUnit: 'm',
   waterLevelAdjustment: true,
-  shallowWaterDangers: false
+  shallowWaterDangers: false,
+  fishingProtectedAreas: true
 };
 
 interface ColorTable {

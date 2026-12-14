@@ -13,6 +13,7 @@ import {
 } from '@dirkwa/s-100/portrayal-cache';
 
 import { S101PortrayalStore } from './s101-portrayal-store';
+import type { GmlDataset } from '@dirkwa/s-100/gml';
 
 import type { Options as S57Options, S101PaletteSetting } from './s57.service';
 
@@ -562,6 +563,8 @@ export class S101Service {
   private client?: Promise<PortrayalClient>;
   private readonly kept = new S101PortrayalStore();
   private portraying = 0;
+  /** A worker per GML catalogue (S-122): its rules are not S-101's. */
+  private gmlClients = new Map<string, Promise<PortrayalClient>>();
 
   /** The catalogue at `url`, waiting while the server downloads it. */
   catalogue(url: string): Promise<Catalogue> {
@@ -596,10 +599,47 @@ export class S101Service {
     }
   }
 
+  /**
+   * Reads a GML dataset (S-122) and portrays it with the Lua catalogue at
+   * `key`, with the catalogue's own context parameters.
+   */
+  async portrayGml(
+    key: string,
+    cat: Catalogue,
+    text: string
+  ): Promise<{ ds: GmlDataset; instructions: Map<string, string> }> {
+    let client = this.gmlClients.get(key);
+    if (!client) {
+      client = this.startClient(cat, (failed) => {
+        if (this.gmlClients.get(key) === failed) {
+          this.gmlClients.delete(key);
+        }
+      });
+      this.gmlClients.set(key, client);
+    }
+    const r = await (await client).loadGml(text, cat.fcLua, cat.context);
+    if (r.errors.length) {
+      console.warn('S-122 portrayal errors', r.errors);
+    }
+    return { ds: r.ds, instructions: r.instructions };
+  }
+
   private portrayer(cat: Catalogue): Promise<PortrayalClient> {
     if (this.client) {
       return this.client;
     }
+    this.client = this.startClient(cat, (failed) => {
+      if (this.client === failed) {
+        this.client = undefined;
+      }
+    });
+    return this.client;
+  }
+
+  private startClient(
+    cat: Catalogue,
+    retired: (client: Promise<PortrayalClient>) => void
+  ): Promise<PortrayalClient> {
     const worker = new Worker(new URL('./s101.worker', import.meta.url), {
       type: 'module'
     });
@@ -614,14 +654,11 @@ export class S101Service {
     })();
     // A worker that failed answers nothing again: the next portrayal starts a new one.
     const retire = () => {
-      if (this.client === client) {
-        this.client = undefined;
-      }
+      retired(client);
       worker.terminate();
     };
     worker.addEventListener('error', retire);
     client.catch(retire);
-    this.client = client;
     return client;
   }
 }
